@@ -7,6 +7,8 @@ Add your line under **Unreleased** in the pull request; maintainers move it into
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-09
+
 ### Added
 - Serious Sam 2 (PlayStation style, offline-verified, not yet confirmed in the game): the A / B / X / Y prompts become the PlayStation
   cross, circle, square and triangle (round, in their colours) and the black / white buttons become R1 / L1. It works by adding one
@@ -155,7 +157,8 @@ First published release.
 - A background watcher that re-applies the chosen style after a game update or "Verify integrity of game files".
 - Automatic GitHub releases with a zip and a `.sha256` file when the version in `package.json` changes.
 
-[Unreleased]: https://github.com/evertonfxavier/button-glyphs/compare/v0.3.12...HEAD
+[Unreleased]: https://github.com/evertonfxavier/button-glyphs/compare/v0.3.13...HEAD
+[0.3.13]: https://github.com/evertonfxavier/button-glyphs/compare/v0.3.12...v0.3.13
 [0.3.12]: https://github.com/evertonfxavier/button-glyphs/compare/v0.3.11...v0.3.12
 [0.3.11]: https://github.com/evertonfxavier/button-glyphs/compare/v0.3.10...v0.3.11
 [0.3.10]: https://github.com/evertonfxavier/button-glyphs/compare/v0.3.9...v0.3.10
