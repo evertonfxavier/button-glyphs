@@ -1354,8 +1354,7 @@ class OverlayKind(Kind):
         else:
             for e in self.profile.entries:
                 ours[e["path"]] = read_bytes(world.install / overlay_patch.loose_rel(self.profile, e))
-        return [(e["key"], originals[e["path"]], ours[e["path"]]) for e in self.profile.entries
-                if not e["path"].lower().endswith(".rsc")]
+        return [(e["key"], originals[e["path"]], ours[e["path"]]) for e in self.profile.entries]
 
     def check_markers(self, world, style, tree):
         problems = []

@@ -1014,6 +1014,97 @@ def decode_unit(ctx, unit, data):
     return None
 
 
+SHEET_MAX = (2400, 1800)          # no sheet is ever bigger than this (pixels)
+BACKGROUNDS = (("dark", (40, 40, 48)), ("light", (230, 230, 235)))
+
+
+def _rgba_image(Image, decoded):
+    rgba, w, h = decoded
+    return Image.frombytes("RGBA", (w, h), bytes(rgba))
+
+
+def _changed_box(a, b):
+    """(x0, y0, x1, y1) of the pixels that differ between two RGBA images of one size, or None."""
+    from PIL import ImageChops
+    if a.size != b.size:
+        return None
+    return ImageChops.difference(a, b).getbbox()
+
+
+def overlay_sheets(ctx, w, sheet):
+    """Every unit the overlay replaced, in a few sensible sheets (dark and light): the small textures as a grid of original
+    over ours (cropped to what changed, enlarged), the pad picture and the atlas's baked cells side by side, and a
+    native-size strip. Nothing is bigger than SHEET_MAX."""
+    from PIL import Image
+    from button_glyphs import croteam_tex
+    sheet.mkdir(parents=True, exist_ok=True)
+    small, big, atlas = [], [], []
+    for unit, before, after in ctx.kind.visual_pairs(w):
+        if unit.endswith(".rsc") or unit == "GlobalAtlas":
+            try:
+                blocks = croteam_tex.find_blocks(before)
+                first = croteam_tex.block_tex(before, blocks[0]).pixels(), croteam_tex.block_tex(after, croteam_tex.find_blocks(after)[0]).pixels()
+                atlas.append((unit, [_rgba_image(Image, d) for d in first]))
+            except (croteam_tex.TexError, IndexError):
+                continue
+            continue
+        a, b = decode_unit(ctx, unit, before), decode_unit(ctx, unit, after)
+        if not a or not b:
+            continue
+        pair = [_rgba_image(Image, a), _rgba_image(Image, b)]
+        (big if a[1] > 160 else small).append((unit, pair))
+    paths = []
+
+    def save(img, name):
+        img.thumbnail(SHEET_MAX)
+        path = sheet / ("%s_%s.png" % (ctx.appid, name))
+        img.convert("RGB").save(path)
+        paths.append(str(path))
+
+    cell = 112
+    for label, bg in BACKGROUNDS:
+        if small:
+            cols = min(8, len(small))
+            rows = (len(small) + cols - 1) // cols
+            img = Image.new("RGB", (cols * (cell + 8) + 8, rows * (2 * cell + 16) + 8), bg)
+            for i, (unit, pair) in enumerate(small):
+                box = _changed_box(*pair) or (0, 0) + pair[0].size
+                box = (max(0, box[0] - 2), max(0, box[1] - 2), min(pair[0].width, box[2] + 2), min(pair[0].height, box[3] + 2))
+                x, y = 8 + (i % cols) * (cell + 8), 8 + (i // cols) * (2 * cell + 16)
+                for row, im in enumerate(pair):
+                    crop = im.crop(box)
+                    scale = max(1, min(cell // max(1, crop.width), cell // max(1, crop.height)))
+                    big_im = crop.resize((crop.width * scale, crop.height * scale), Image.NEAREST)
+                    img.paste(big_im, (x, y + row * (cell + 8)), big_im)
+            save(img, "buttons_" + label)
+        if big:
+            for unit, pair in big[:2]:
+                width = 380
+                thumbs = [im.resize((width, max(1, im.height * width // im.width)), Image.LANCZOS) for im in pair]
+                img = Image.new("RGB", (2 * width + 24, thumbs[0].height + 16), bg)
+                for k, t in enumerate(thumbs):
+                    img.paste(t, (8 + k * (width + 8), 8), t)
+                save(img, "%s_%s" % (unit, label))
+        for unit, pair in atlas[:1]:
+            sc = 1 if pair[0].width <= 512 else 0.5
+            ims = [im.resize((int(im.width * sc), int(im.height * sc)), Image.NEAREST) for im in pair]
+            img = Image.new("RGB", (2 * ims[0].width + 24, ims[0].height + 16), bg)
+            for k, t in enumerate(ims):
+                img.paste(t, (8 + k * (ims[0].width + 8), 8), t)
+            save(img, "atlas_" + label)
+    if small:
+        strip = Image.new("RGB", (min(2400, sum(p[0].width + 6 for _, p in small)), max(p[0].height for _, p in small) * 2 + 8), BACKGROUNDS[0][1])
+        x = 2
+        for _, pair in small:
+            if x + pair[0].width > strip.width:
+                break
+            for row, im in enumerate(pair):
+                strip.paste(im, (x, 2 + row * (strip.height // 2)), im)
+            x += pair[0].width + 6
+        save(strip, "native")
+    return paths
+
+
 def probe_visual(ctx):
     sheet = ctx.args.sheet
     if not sheet:
@@ -1030,7 +1121,11 @@ def probe_visual(ctx):
     w.set(s0)
     out = []
     if ctx.kind.name == "overlay":
-        pairs = ctx.kind.visual_pairs(w)
+        paths = overlay_sheets(ctx, w, Path(sheet))
+        ctx.drop(w)
+        chk.note("sheets: " + ", ".join(paths))
+        chk.data = {"sheets": paths}
+        return chk, "%d sheets" % len(paths)
     else:
         pairs = []
         for unit in ctx.units[:12]:
@@ -1110,7 +1205,7 @@ FUNCS = {"pinned": probe_pinned, "cycle": probe_cycle, "revision-upgrade": probe
 def make_args(**kw):
     ns = argparse.Namespace(styles=None, json=None, only=None, keep=False, quick=False, sheet=None,
                             archive_size=None, buildid="0", installdir="Game \u00dcnicode", profiles=None,
-                            profiles_arg=None, no_render_cache=False, timings_n=None, thorough=False, vehicles=None,
+                            profiles_arg=None, no_render_cache=False, timings_n=None, thorough=True, vehicles=None,
                             jobs=1)
     for k, v in kw.items():
         setattr(ns, k, v)
@@ -1170,10 +1265,10 @@ def run_probe(ctx, name, stop, log, suffix=""):
 def run(appid, src_dir, profiles=None, args=None, log=print):
     """Run the probes; returns the report dict ({ok, probes: [...], ...}). Never writes outside a temp folder.
 
-    Fast mode (default) memoises the in-memory build and the art preflight across worlds (the write sequence is still
+    Fast mode (`--fast`, experimental, off by default) memoises the in-memory build and the art preflight across worlds (the write sequence is still
     replayed for every world and every power cut) and compares the game archives by snapshot plus a write spy on the lowest
-    primitives, with a byte-for-byte comparison at the end of each probe; `--thorough` hashes everything at every step and
-    builds every time (the final gate of a profile).
+    primitives, with a byte-for-byte comparison at the end of each probe; the default (thorough) hashes everything at every step
+    and builds every time (the final gate of a profile).
     """
     args = args or make_args()
     profiles = profiles or clone_validate.PROFILES
@@ -1230,15 +1325,83 @@ def run(appid, src_dir, profiles=None, args=None, log=print):
     return report
 
 
+def forwarded_flags(ns):
+    """The options of one verification, as a command line (for the per-game child processes of a multi-game run)."""
+    out = []
+    for flag, value in (("--styles", ",".join(ns.styles) if ns.styles else None),
+                        ("--only", ",".join(ns.only) if ns.only else None), ("--sheet", ns.sheet),
+                        ("--archive-size", ns.archive_size), ("--buildid", ns.buildid if ns.buildid != "0" else None),
+                        ("--installdir", ns.installdir), ("--profiles", ns.profiles), ("--profiles-arg", ns.profiles_arg),
+                        ("--timings-n", ns.timings_n), ("--vehicles", ",".join(ns.vehicles) if ns.vehicles else None)):
+        if value is not None:
+            out += [flag, str(value)]
+    for flag, on in (("--keep", ns.keep), ("--quick", ns.quick), ("--no-render-cache", ns.no_render_cache),
+                     ("--fast", not ns.thorough)):
+        if on:
+            out.append(flag)
+    return out
+
+
+def run_many(targets, ns):
+    """Several games, `--jobs` at a time, each in its own process (own temp folder, own APFS clones, own write spy).
+
+    The output stays per game and deterministic: every game's table is printed whole, in the order given, once it is done."""
+    import concurrent.futures
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="bg-verify-many-")
+    flags = forwarded_flags(ns)
+
+    def one(item):
+        appid, src = item
+        out_json = os.path.join(tmp, "%s.json" % appid)
+        t0 = time.perf_counter()
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([q for q in sys.path if q and os.path.isdir(q)]))
+        p = subprocess.run([sys.executable, str(Path(__file__).resolve()), appid, src, "--json", out_json] + flags,
+                           capture_output=True, text=True, env=env)
+        try:
+            with open(out_json, encoding="utf-8") as f:
+                report = json.load(f)
+        except (OSError, ValueError):
+            report = {"appid": appid, "ok": False, "probes": [], "error": (p.stderr or p.stdout).strip()[-400:]}
+        return appid, p, report, time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, ns.jobs)) as pool:
+        results = list(pool.map(one, targets))
+    reports, ok = {}, True
+    for appid, p, report, dt in results:
+        print("== %s (%s, %.0f s) ==" % (appid, report.get("mode", "?"), dt))
+        print(p.stdout.rstrip())
+        if report.get("error") and not report.get("probes"):
+            print("ERROR:", report["error"])
+        reports[appid] = report
+        ok = ok and p.returncode == 0
+    print("ALL: %s (%d games, jobs=%d, %.0f s wall)" % ("PASS" if ok else "FAIL", len(results), ns.jobs, time.perf_counter() - t0))
+    shutil.rmtree(tmp, ignore_errors=True)
+    if ns.json:
+        with open(ns.json, "w", encoding="utf-8") as f:
+            json.dump(reports, f, indent=2, sort_keys=True, ensure_ascii=False)
+            f.write("\n")
+    return 0 if ok else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Verify a profile on copies of the real files (see the module docstring).")
-    ap.add_argument("appid")
-    ap.add_argument("src_dir")
+    ap.add_argument("targets", nargs="+", metavar="appid src_dir | appid=dir ...",
+                    help="one game: `<appid> <dir>`; several: `<appid>=<dir> ...` (see --jobs)")
     ap.add_argument("--styles", help="comma separated, default: the profile's styles")
     ap.add_argument("--json", help="write the report here")
     ap.add_argument("--only", help="comma separated probe names: " + ",".join(PROBES))
     ap.add_argument("--keep", action="store_true", help="keep the temp folder and print its path")
     ap.add_argument("--quick", action="store_true", help="fewer crash points, one timing sample")
+    ap.add_argument("--thorough", action="store_true",
+                    help="(the default) hash every tree at every step and build every time, no memo")
+    ap.add_argument("--fast", action="store_true",
+                    help="EXPERIMENTAL (overlay games; not yet proven on real copies): build once per world set, compare game "
+                         "archives by snapshot + a write spy and byte-for-byte at the end of each probe")
+    ap.add_argument("--jobs", type=int, default=1, help="games run in parallel (each its own process), with `appid=dir` targets")
+    ap.add_argument("--vehicles", help="overlay games: e.g. gro,loose; the first gets every probe, the others only the "
+                                       "probes that depend on the vehicle: " + ",".join(VEHICLE_PROBES))
     ap.add_argument("--sheet", help="folder for the contact sheets (needs Pillow)")
     ap.add_argument("--archive-size", type=int, help="length of the sparse stand-in archive (regions)")
     ap.add_argument("--buildid", default="0")
@@ -1250,6 +1413,14 @@ def main(argv=None):
     ns = ap.parse_args(argv)
     ns.styles = ns.styles.split(",") if ns.styles else None
     ns.only = ns.only.split(",") if ns.only else None
+    ns.vehicles = ns.vehicles.split(",") if ns.vehicles else None
+    ns.thorough = not ns.fast or ns.thorough
+    if len(ns.targets) == 2 and "=" not in ns.targets[0]:
+        ns.appid, ns.src_dir = ns.targets
+    elif all("=" in t for t in ns.targets):
+        return run_many([tuple(t.split("=", 1)) for t in ns.targets], ns)
+    else:
+        ap.error("give `<appid> <dir>` for one game, or `<appid>=<dir>` for each of several")
     profiles = vw.load_profiles(ns.profiles, ns.profiles_arg)
     report = run(ns.appid, ns.src_dir, profiles, ns)
     if ns.json:

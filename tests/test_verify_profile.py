@@ -474,7 +474,7 @@ class CliTest(FilesFixture):
         for path in paths:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            self.assertEqual(set(data), {"appid", "generated_at", "kept", "kind", "name", "ok", "probes", "revision", "styles"})
+            self.assertEqual(set(data), {"appid", "generated_at", "kept", "kind", "mode", "name", "ok", "probes", "revision", "styles"})
             for p in data["probes"]:
                 self.assertEqual(set(p), {"name", "status", "number", "seconds", "details", "data"})
             data.pop("generated_at")

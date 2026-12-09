@@ -151,6 +151,13 @@ def hd_profiles(arg):
     return {HD_APPID: hf.make_profile(entries, art, vehicle=vehicle or "gro")}
 
 
+def both_profiles(arg):
+    """Serious-Sam-2-like and HD-like fixture games together (the per-game child processes of a multi-game run)."""
+    out = dict(overlay_profiles(arg))
+    out.update(hd_profiles(arg))
+    return out
+
+
 def hd_fixture(base):
     import hd_fixture as hf
     src = os.path.join(str(base), "hd-src")
